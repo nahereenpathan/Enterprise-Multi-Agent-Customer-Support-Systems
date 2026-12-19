@@ -1,0 +1,122 @@
+[
+  {
+    "id": "ORD-1001",
+    "customer": "Customer 1",
+    "status": "Delivered",
+    "amount": 49.99,
+    "delivered": true,
+    "days_since_delivery": 12,
+    "category": "Accessories",
+    "refunded": false
+  },
+  {
+    "id": "ORD-1002",
+    "customer": "Customer 2",
+    "status": "Delayed",
+    "amount": 129,
+    "delivered": false,
+    "days_since_delivery": 0,
+    "category": "Electronics",
+    "refunded": false
+  },
+  {
+    "id": "ORD-1003",
+    "customer": "Customer 3",
+    "status": "Delivered",
+    "amount": 899,
+    "delivered": true,
+    "days_since_delivery": 45,
+    "category": "Electronics",
+    "refunded": false
+  },
+  {
+    "id": "ORD-1004",
+    "customer": "Customer 4",
+    "status": "Shipped",
+    "amount": 24.5,
+    "delivered": false,
+    "days_since_delivery": 0,
+    "category": "Books",
+    "refunded": false
+  },
+  {
+    "id": "ORD-1005",
+    "customer": "Customer 5",
+    "status": "Delivered",
+    "amount": 75,
+    "delivered": true,
+    "days_since_delivery": 5,
+    "category": "Clothing",
+    "refunded": true
+  },
+  {
+    "id": "ORD-1006",
+    "customer": "Customer 6",
+    "status": "Processing",
+    "amount": 310.75,
+    "delivered": false,
+    "days_since_delivery": 0,
+    "category": "Home",
+    "refunded": false
+  },
+  {
+    "id": "ORD-1007",
+    "customer": "Customer 7",
+    "status": "Cancelled",
+    "amount": 59.99,
+    "delivered": false,
+    "days_since_delivery": 0,
+    "category": "Clothing",
+    "refunded": true
+  },
+  {
+    "id": "ORD-1008",
+    "customer": "Customer 8",
+    "status": "Delivered",
+    "amount": 1499,
+    "delivered": true,
+    "days_since_delivery": 28,
+    "category": "Electronics",
+    "refunded": false
+  },
+  {
+    "id": "ORD-1009",
+    "customer": "Customer 9",
+    "status": "Delivered",
+    "amount": 19.99,
+    "delivered": true,
+    "days_since_delivery": 3,
+    "category": "Accessories",
+    "refunded": false
+  },
+  {
+    "id": "ORD-1010",
+    "customer": "Customer 10",
+    "status": "Delayed",
+    "amount": 249.5,
+    "delivered": false,
+    "days_since_delivery": 0,
+    "category": "Home",
+    "refunded": false
+  },
+  {
+    "id": "ORD-1011",
+    "customer": "Customer 11",
+    "status": "Returned",
+    "amount": 89,
+    "delivered": true,
+    "days_since_delivery": 18,
+    "category": "Clothing",
+    "refunded": true
+  },
+  {
+    "id": "ORD-1012",
+    "customer": "Customer 12",
+    "status": "Delivered",
+    "amount": 39.99,
+    "delivered": true,
+    "days_since_delivery": 60,
+    "category": "Books",
+    "refunded": false
+  }
+]
