@@ -1,8 +1,5 @@
-from app.config import settings
-
-print(settings.google_api_key[:6] + "...")
-
 from app.db import init
+from app.services.llm import respond
 
-init()
-print("Tables created")
+output = respond("You are a helpful assistant.", "What is the capital of France?")
+print("Response:", output)
