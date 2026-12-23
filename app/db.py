@@ -120,7 +120,7 @@ def refund(order_id):
         return cur.rowcount > 0
 
 
-def remember(thread_id, key, value):
+def save_fact(thread_id, key, value):
     with connect() as c:
         c.execute(
             'INSERT INTO memory_facts(thread_id,key,value) VALUES(%s,%s,%s) '
