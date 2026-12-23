@@ -14,3 +14,6 @@ Enterprise Multi-Agent Customer Support is an AI support console where customers
 
 ## Tech stack:  
 Python, FastAPI, LangGraph, Gemini, Pinecone, NeMo Guardrails, PostgreSQL, Render 
+
+## Architecture 
+<img width="1276" height="906" alt="image" src="https://github.com/user-attachments/assets/8dd651a9-54a4-43b0-b398-4f11045e04a1" />
