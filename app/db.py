@@ -1,4 +1,4 @@
-"""PostgreSQL is the transactional source of truth; seed data is idempotent."""
+"""PostgreSQL is the transactional source of truth for logs, approvals, config, and cached data."""
 import json
 import uuid
 from pathlib import Path
@@ -23,9 +23,17 @@ def init():
     with connect() as c:
         c.execute(
             'CREATE TABLE IF NOT EXISTS orders('
-            'id TEXT PRIMARY KEY, customer TEXT, status TEXT, '
-            'amount NUMERIC(12,2), delivered BOOLEAN, refunded BOOLEAN)'
+            'id TEXT PRIMARY KEY, customer TEXT, customer_email TEXT, status TEXT, '
+            'amount NUMERIC(12,2), currency TEXT DEFAULT \'USD\', delivered BOOLEAN, '
+            'refunded BOOLEAN, external_source TEXT DEFAULT \'postgres\', '
+            'updated_at TIMESTAMPTZ DEFAULT now())'
         )
+        # Safe schema upgrades for existing Render Postgres databases
+        c.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_email TEXT")
+        c.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS currency TEXT DEFAULT 'USD'")
+        c.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS external_source TEXT DEFAULT 'postgres'")
+        c.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now()")
+
         c.execute(
             'CREATE TABLE IF NOT EXISTS events('
             'id UUID PRIMARY KEY, thread_id TEXT, kind TEXT, detail JSONB, '
@@ -39,9 +47,14 @@ def init():
         c.execute(
             'CREATE TABLE IF NOT EXISTS refund_requests('
             'id UUID PRIMARY KEY, thread_id TEXT NOT NULL, order_id TEXT NOT NULL, '
-            "decision TEXT NOT NULL DEFAULT 'pending', amount NUMERIC(12,2), "
-            'created_at TIMESTAMPTZ DEFAULT now(), decided_at TIMESTAMPTZ)'
+            'customer_email TEXT, decision TEXT NOT NULL DEFAULT \'pending\', '
+            'amount NUMERIC(12,2), currency TEXT DEFAULT \'USD\', '
+            'external_status TEXT, created_at TIMESTAMPTZ DEFAULT now(), decided_at TIMESTAMPTZ)'
         )
+        c.execute("ALTER TABLE refund_requests ADD COLUMN IF NOT EXISTS customer_email TEXT")
+        c.execute("ALTER TABLE refund_requests ADD COLUMN IF NOT EXISTS currency TEXT DEFAULT 'USD'")
+        c.execute("ALTER TABLE refund_requests ADD COLUMN IF NOT EXISTS external_status TEXT")
+
         c.execute(
             'CREATE TABLE IF NOT EXISTS memory_facts('
             'thread_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, '
@@ -50,23 +63,41 @@ def init():
         c.execute(
             'CREATE TABLE IF NOT EXISTS knowledge_documents('
             'id TEXT PRIMARY KEY, title TEXT, body TEXT, '
-            'created_at TIMESTAMPTZ DEFAULT now())'
+            'source_type TEXT DEFAULT \'manual\', source_url TEXT, '
+            'created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now())'
         )
-        # Seed data (idempotent): orders keep their refunded state on re-run
-        for o in json.loads((DATA / 'orders.json').read_text(encoding='utf-8')):
-            c.execute(
-                'INSERT INTO orders(id,customer,status,amount,delivered,refunded) '
-                'VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT (id) DO NOTHING',
-                (o['id'], o['customer'], o['status'], o['amount'],
-                 o['delivered'], o['refunded']),
-            )
-        # Policies are refreshed on every run so edits to policies.json apply
-        for d in json.loads((DATA / 'policies.json').read_text(encoding='utf-8')):
-            c.execute(
-                'INSERT INTO knowledge_documents(id,title,body) VALUES(%s,%s,%s) '
-                'ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title, body=EXCLUDED.body',
-                (d['id'], d['title'], d['text']),
-            )
+        c.execute("ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS source_type TEXT DEFAULT 'manual'")
+        c.execute("ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS source_url TEXT")
+        c.execute("ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now()")
+
+        c.execute(
+            'CREATE TABLE IF NOT EXISTS customer_sessions('
+            'thread_id TEXT PRIMARY KEY, email TEXT NOT NULL, '
+            'verified_order_id TEXT, verified_at TIMESTAMPTZ DEFAULT now())'
+        )
+        c.execute(
+            'CREATE TABLE IF NOT EXISTS app_settings('
+            'key TEXT PRIMARY KEY, value JSONB NOT NULL, updated_at TIMESTAMPTZ DEFAULT now())'
+        )
+
+        # Demo order seeding is opt-in (SEED_DEMO_ORDERS=true) so real deployments stay clean.
+        if settings.seed_demo_orders and (DATA / 'orders.json').exists():
+            for o in json.loads((DATA / 'orders.json').read_text(encoding='utf-8')):
+                email = o.get('email') or f"{o['id'].lower()}@example.com"
+                c.execute(
+                    'INSERT INTO orders(id,customer,customer_email,status,amount,delivered,refunded,external_source) '
+                    'VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (id) DO NOTHING',
+                    (o['id'], o['customer'], email, o['status'], o['amount'],
+                     o['delivered'], o['refunded'], 'demo'),
+                )
+        # Default policy seeding is opt-in (SEED_DEFAULT_POLICIES=true) and never overwrites admin edits.
+        if settings.seed_default_policies and (DATA / 'policies.json').exists():
+            for d in json.loads((DATA / 'policies.json').read_text(encoding='utf-8')):
+                c.execute(
+                    'INSERT INTO knowledge_documents(id,title,body,source_type) '
+                    'VALUES(%s,%s,%s,%s) ON CONFLICT (id) DO NOTHING',
+                    (d['id'], d['title'], d['text'], 'seed'),
+                )
 
 
 def event(thread, kind, detail):
@@ -98,23 +129,96 @@ def history(thread, limit=12):
 def policies():
     with connect() as c:
         return c.execute(
-            'SELECT id,title,body FROM knowledge_documents ORDER BY id'
+            'SELECT id,title,body,source_type,source_url,updated_at '
+            'FROM knowledge_documents ORDER BY updated_at DESC NULLS LAST, id'
         ).fetchall()
+
+
+def get_policy(doc_id):
+    with connect() as c:
+        return c.execute(
+            'SELECT id,title,body,source_type,source_url,updated_at '
+            'FROM knowledge_documents WHERE id=%s',
+            (doc_id,),
+        ).fetchone()
+
+
+def upsert_policy(doc_id, title, body, source_type='manual', source_url=None):
+    with connect() as c:
+        c.execute(
+            'INSERT INTO knowledge_documents(id,title,body,source_type,source_url,updated_at) '
+            'VALUES(%s,%s,%s,%s,%s,now()) '
+            'ON CONFLICT (id) DO UPDATE SET '
+            'title=EXCLUDED.title, body=EXCLUDED.body, '
+            'source_type=EXCLUDED.source_type, source_url=EXCLUDED.source_url, updated_at=now()',
+            (doc_id, title, body, source_type, source_url),
+        )
+    return get_policy(doc_id)
+
+
+def delete_policy(doc_id):
+    with connect() as c:
+        cur = c.execute('DELETE FROM knowledge_documents WHERE id=%s', (doc_id,))
+        return cur.rowcount > 0
 
 
 def get_order(order_id):
     with connect() as c:
-        row = c.execute('SELECT * FROM orders WHERE id=%s', (order_id,)).fetchone()
+        row = c.execute('SELECT * FROM orders WHERE UPPER(id)=UPPER(%s)', (order_id,)).fetchone()
         if row:
-            row['amount'] = float(row['amount'])
+            row['amount'] = float(row['amount']) if row.get('amount') is not None else 0.0
+            row['email'] = row.get('customer_email') or ''
+            row['currency'] = row.get('currency') or 'USD'
         return row
+
+
+def upsert_order_snapshot(order):
+    """Cache/sync an external order record into Postgres for audit & admin visibility."""
+    with connect() as c:
+        c.execute(
+            'INSERT INTO orders(id,customer,customer_email,status,amount,currency,delivered,refunded,external_source,updated_at) '
+            'VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,now()) '
+            'ON CONFLICT (id) DO UPDATE SET '
+            'customer=EXCLUDED.customer, customer_email=EXCLUDED.customer_email, '
+            'status=EXCLUDED.status, amount=EXCLUDED.amount, currency=EXCLUDED.currency, '
+            'delivered=EXCLUDED.delivered, refunded=EXCLUDED.refunded, '
+            'external_source=EXCLUDED.external_source, updated_at=now()',
+            (
+                str(order['id']),
+                order.get('customer') or '',
+                (order.get('email') or '').strip().lower(),
+                order.get('status') or 'Unknown',
+                float(order.get('amount') or 0.0),
+                order.get('currency') or 'USD',
+                bool(order.get('delivered', False)),
+                bool(order.get('refunded', False)),
+                order.get('source') or 'external',
+            ),
+        )
+
+
+def list_orders(limit=200):
+    with connect() as c:
+        rows = c.execute(
+            'SELECT id,customer,customer_email,status,amount,currency,delivered,refunded,external_source,updated_at '
+            'FROM orders ORDER BY updated_at DESC NULLS LAST, id LIMIT %s',
+            (limit,),
+        ).fetchall()
+    return [
+        {
+            **r,
+            'amount': float(r['amount']) if r.get('amount') is not None else 0.0,
+            'updated_at': r['updated_at'].isoformat() if r.get('updated_at') else None,
+        }
+        for r in rows
+    ]
 
 
 def refund(order_id):
     with connect() as c:
         cur = c.execute(
-            "UPDATE orders SET refunded=TRUE,status='Refund approved' "
-            'WHERE id=%s AND refunded=FALSE',
+            "UPDATE orders SET refunded=TRUE,status='Refund approved',updated_at=now() "
+            'WHERE UPPER(id)=UPPER(%s) AND refunded=FALSE',
             (order_id,),
         )
         return cur.rowcount > 0
@@ -139,10 +243,76 @@ def facts(thread_id):
         }
 
 
-def record_refund_request(thread_id, order_id, amount):
+def save_customer_session(thread_id, email, verified_order_id=None):
+    with connect() as c:
+        c.execute(
+            'INSERT INTO customer_sessions(thread_id,email,verified_order_id,verified_at) '
+            'VALUES(%s,%s,%s,now()) '
+            'ON CONFLICT (thread_id) DO UPDATE SET '
+            'email=EXCLUDED.email, verified_order_id=COALESCE(EXCLUDED.verified_order_id, customer_sessions.verified_order_id), '
+            'verified_at=now()',
+            (thread_id, email.strip().lower(), verified_order_id),
+        )
+
+
+def get_customer_session(thread_id):
+    with connect() as c:
+        return c.execute(
+            'SELECT thread_id,email,verified_order_id,verified_at FROM customer_sessions WHERE thread_id=%s',
+            (thread_id,),
+        ).fetchone()
+
+
+def get_setting(key, default=None):
+    with connect() as c:
+        row = c.execute('SELECT value FROM app_settings WHERE key=%s', (key,)).fetchone()
+        return row['value'] if row else default
+
+
+def set_setting(key, value):
+    with connect() as c:
+        c.execute(
+            'INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s,now()) '
+            'ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()',
+            (key, Json(value)),
+        )
+
+
+def list_refund_requests(status=None, limit=100):
+    with connect() as c:
+        if status:
+            rows = c.execute(
+                'SELECT id,thread_id,order_id,customer_email,decision,amount,currency,external_status,created_at,decided_at '
+                'FROM refund_requests WHERE decision=%s ORDER BY created_at DESC LIMIT %s',
+                (status, limit),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                'SELECT id,thread_id,order_id,customer_email,decision,amount,currency,external_status,created_at,decided_at '
+                'FROM refund_requests ORDER BY created_at DESC LIMIT %s',
+                (limit,),
+            ).fetchall()
+    return [
+        {
+            'id': str(r['id']),
+            'thread_id': r['thread_id'],
+            'order_id': r['order_id'],
+            'customer_email': r.get('customer_email'),
+            'decision': r['decision'],
+            'amount': float(r['amount']) if r.get('amount') is not None else None,
+            'currency': r.get('currency') or 'USD',
+            'external_status': r.get('external_status'),
+            'created_at': r['created_at'].isoformat(),
+            'decided_at': r['decided_at'].isoformat() if r.get('decided_at') else None,
+        }
+        for r in rows
+    ]
+
+
+def record_refund_request(thread_id, order_id, amount, customer_email=None, currency='USD'):
     with connect() as c:
         existing = c.execute(
-            "SELECT id FROM refund_requests WHERE thread_id=%s AND order_id=%s "
+            "SELECT id FROM refund_requests WHERE thread_id=%s AND UPPER(order_id)=UPPER(%s) "
             "AND decision='pending'",
             (thread_id, order_id),
         ).fetchone()
@@ -150,15 +320,20 @@ def record_refund_request(thread_id, order_id, amount):
             return str(existing['id'])
         rid = uuid.uuid4()
         c.execute(
-            'INSERT INTO refund_requests(id,thread_id,order_id,decision,amount) '
-            "VALUES(%s,%s,%s,'pending',%s)",
-            (rid, thread_id, order_id, amount),
+            'INSERT INTO refund_requests(id,thread_id,order_id,customer_email,decision,amount,currency) '
+            "VALUES(%s,%s,%s,%s,'pending',%s,%s)",
+            (rid, thread_id, order_id, (customer_email or '').strip().lower() or None, amount, currency or 'USD'),
         )
         return str(rid)
 
 
-def decide_refund_request(request_id, approved):
-    # Lock the request row and order row in one transaction. No duplicate approval.
+def get_refund_request(request_id):
+    with connect() as c:
+        return c.execute('SELECT * FROM refund_requests WHERE id=%s', (request_id,)).fetchone()
+
+
+def decide_refund_request(request_id, approved, order_snapshot=None, external_status=None):
+    # Lock the request row (and local order row if present) in one transaction.
     with connect() as c:
         req = c.execute(
             'SELECT * FROM refund_requests WHERE id=%s FOR UPDATE', (request_id,)
@@ -167,25 +342,28 @@ def decide_refund_request(request_id, approved):
             raise ValueError('Unknown refund request')
         if req['decision'] != 'pending':
             return req['decision']
-        order = c.execute(
-            'SELECT * FROM orders WHERE id=%s FOR UPDATE', (req['order_id'],)
-        ).fetchone()
+        order = order_snapshot
+        if order is None:
+            order = c.execute(
+                'SELECT * FROM orders WHERE UPPER(id)=UPPER(%s) FOR UPDATE', (req['order_id'],)
+            ).fetchone()
         if not order:
             raise ValueError('Order not found')
-        if approved and order['refunded']:
+        if approved and order.get('refunded'):
             outcome = 'already_refunded'
-        elif approved and order['delivered']:
+        elif approved and order.get('delivered'):
             outcome = 'needs_return_review'
         elif approved:
             c.execute(
-                "UPDATE orders SET refunded=TRUE,status='Refund approved' WHERE id=%s",
+                "UPDATE orders SET refunded=TRUE,status='Refund approved',updated_at=now() "
+                'WHERE UPPER(id)=UPPER(%s)',
                 (req['order_id'],),
             )
             outcome = 'approved'
         else:
             outcome = 'rejected'
         c.execute(
-            'UPDATE refund_requests SET decision=%s,decided_at=now() WHERE id=%s',
-            (outcome, request_id),
+            'UPDATE refund_requests SET decision=%s,external_status=%s,decided_at=now() WHERE id=%s',
+            (outcome, external_status, request_id),
         )
-        return outcome 
+        return outcome
