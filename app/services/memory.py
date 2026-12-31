@@ -5,9 +5,8 @@ import time
 from functools import lru_cache
 
 from app.config import settings
-from app.services.knowledge import chunk_text
 
-DIM = int(settings.gemini_embed_dim or 1024)
+DIM = 1024
 
 
 @lru_cache(maxsize=1)
@@ -58,60 +57,22 @@ def embedding(text):
     return [x / norm for x in vector]
 
 
-def upsert_policy_vectors(doc):
-    """Chunk a single policy document and upsert its vectors into Pinecone."""
-    idx = index()
-    doc_id = str(doc['id'])
-    title = doc['title']
-    chunks = chunk_text(doc['body'])
-    delete_policy_vectors(doc_id)
-    vectors = []
-    for i, chunk in enumerate(chunks):
-        content = f"{title}\n{chunk}"
-        vid = doc_id if len(chunks) == 1 else f"{doc_id}::chunk::{i}"
-        vectors.append({
-            'id': vid,
-            'values': embedding(content),
-            'metadata': {
-                'doc_id': doc_id,
-                'title': title,
-                'text': content,
-                'source_url': doc.get('source_url') or '',
-                'chunk_index': i,
-            },
-        })
-    if vectors:
-        idx.upsert(vectors=vectors, namespace='company-policy')
-    return {'doc_id': doc_id, 'chunks': len(vectors), 'namespace': 'company-policy'}
-
-
-def delete_policy_vectors(doc_id):
-    """Remove all Pinecone vectors belonging to a policy document ID."""
-    idx = index()
-    doc_id = str(doc_id)
-    try:
-        idx.delete(filter={'doc_id': {'$eq': doc_id}}, namespace='company-policy')
-    except Exception:
-        # Fallback for legacy single-vector IDs uploaded without doc_id metadata
-        try:
-            idx.delete(ids=[doc_id], namespace='company-policy')
-        except Exception:
-            pass
-    try:
-        idx.delete(ids=[doc_id], namespace='company-policy')
-    except Exception:
-        pass
-
-
 def seed_policies(docs):
-    total_chunks = 0
+    idx = index()
     for doc in docs:
-        res = upsert_policy_vectors(doc)
-        total_chunks += res['chunks']
-    return {'indexed': len(docs), 'chunks': total_chunks, 'namespace': 'company-policy'}
+        content = f"{doc['title']}\n{doc['body']}"
+        idx.upsert(
+            vectors=[{
+                'id': str(doc['id']),
+                'values': embedding(content),
+                'metadata': {'text': content, 'title': doc['title']},
+            }],
+            namespace='company-policy',
+        )
+    return {'indexed': len(docs), 'namespace': 'company-policy'}
 
 
-def search_policies(question, top_k=5):
+def search_policies(question, top_k=4):
     result = index().query(
         vector=embedding(question), top_k=top_k, include_metadata=True,
         namespace='company-policy',
